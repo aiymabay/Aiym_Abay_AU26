@@ -1,0 +1,305 @@
+{\rtf1\ansi\ansicpg1252\cocoartf2868
+\cocoatextscaling0\cocoaplatform0{\fonttbl\f0\fnil\fcharset0 .AppleSystemUIFontMonospaced-Regular;}
+{\colortbl;\red255\green255\blue255;\red0\green0\blue0;\red0\green0\blue0;\red255\green255\blue255;
+}
+{\*\expandedcolortbl;;\cssrgb\c0\c0\c0\c90196;\cssrgb\c0\c0\c0\c5098;\cssrgb\c100000\c100000\c100000;
+}
+\paperw11900\paperh16840\margl1440\margr1440\vieww30040\viewh18980\viewkind0
+\deftab720
+\pard\pardeftab720\partightenfactor0
+
+\f0\fs24 \cf2 \cb3 \expnd0\expndtw0\kerning0
+\outl0\strokewidth0 \strokec2 SQL_DCL_HW - Task 4\cb1 \
+\pard\pardeftab720\partightenfactor0
+\cf2 \cb4 Aiym Abay\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 I tested the examples on my dvdrental database (PostgreSQL 17) after running the Tasks 2-3\cb1 \
+\cb4 script, so the roles rentaluser, rental, client and client_linda_williams already exist.\cb1 \
+\cb4 Results are shown in comments.\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 1. How can one restrict access to certain columns of a database table?\cb1 \
+\cb4 In PostgreSQL there are a few ways to do it:\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 a) Column-level privileges. SELECT, INSERT, UPDATE and REFERENCES can be granted not on the\cb1 \
+\cb4    whole table but on a list of columns: GRANT SELECT (col1, col2) ON table TO role.\cb1 \
+\cb4    Then the role can read only these columns. If it tries to read another column, or does\cb1 \
+\cb4    SELECT *, it gets "permission denied". The important thing is that the role must not also\cb1 \
+\cb4    have SELECT on the whole table, because a table-level grant covers all columns.\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 b) A view with only the allowed columns. The role gets SELECT on the view, but not on the\cb1 \
+\cb4    table. In a view I can also mask data (show only part of the value).\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 c) It is not possible to "take away" one column from a table-level grant. If a role has\cb1 \
+\cb4    SELECT on the whole table, REVOKE SELECT (email) does nothing. So first I need to revoke\cb1 \
+\cb4    the table-level SELECT, and then grant only the needed columns (way a).\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 RLS from Task 3 limits rows, not columns. To limit both, RLS can be used together with\cb1 \
+\cb4 column grants or a view.\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 Example from dvdrental:\cb1 \
+\cb4 The marketing team needs customer names, but they should not see e-mails, because it is\cb1 \
+\cb4 personal data.\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 	CREATE ROLE marketing WITH NOLOGIN;\cb1 \
+\cb4 	GRANT USAGE ON SCHEMA public TO marketing;\cb1 \
+\cb4 	GRANT SELECT (customer_id, first_name, last_name, store_id, active) ON TABLE public.customer TO marketing;\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 	SET ROLE marketing;\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 	SELECT	c.customer_id,\cb1 \
+\cb4 			c.first_name,\cb1 \
+\cb4 			c.last_name\cb1 \
+\cb4 	FROM	public.customer c\cb1 \
+\cb4 	WHERE	c.customer_id = 3;\cb1 \
+\cb4 	--  customer_id | first_name | last_name\cb1 \
+\cb4 	--            3 | LINDA      | WILLIAMS\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 	SELECT	c.email\cb1 \
+\cb4 	FROM	public.customer c\cb1 \
+\cb4 	WHERE	c.customer_id = 3;\cb1 \
+\cb4 	-- ERROR: permission denied for table customer\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 	RESET ROLE;\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 The same with a view that masks the e-mail (marketing gets only the view):\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 	CREATE VIEW public.v_customer_masked AS\cb1 \
+\cb4 	SELECT	c.customer_id,\cb1 \
+\cb4 			c.first_name,\cb1 \
+\cb4 			c.last_name,\cb1 \
+\cb4 			LEFT(c.email, 2) || '***@' || SPLIT_PART(c.email, '@', 2)	AS email_masked\cb1 \
+\cb4 	FROM	public.customer c;\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 	GRANT SELECT ON public.v_customer_masked TO marketing;\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 	SET ROLE marketing;\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 	SELECT	v.customer_id,\cb1 \
+\cb4 			v.email_masked\cb1 \
+\cb4 	FROM	public.v_customer_masked v\cb1 \
+\cb4 	WHERE	v.customer_id = 3;\cb1 \
+\cb4 	--  customer_id | email_masked\cb1 \
+\cb4 	--            3 | LI***@sakilacustomer.org\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 	RESET ROLE;\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 Another example in dvdrental is staff.password. In Task 1 I found that all staff have the\cb1 \
+\cb4 same weak password, so the cashiers (group rental) should see staff names, but never the\cb1 \
+\cb4 password column:\cb1 \
+\cb4 	GRANT SELECT (staff_id, first_name, last_name, store_id, active) ON TABLE public.staff TO rental;\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 Real scenario:\cb1 \
+\cb4 In a bank or an online shop, call-center operators can see the client's name and the last\cb1 \
+\cb4 4 digits of the card, but the full card number, passport number or salary is visible only\cb1 \
+\cb4 to a small group, for example finance. This is the "least privilege" principle, and laws like\cb1 \
+\cb4 GDPR or the card standard PCI DSS require it.\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 2. What is the difference between user identification and user authentication?\cb1 \
+\cb4 - Identification is when the user says who he is. He gives an identifier: login, user name,\cb1 \
+\cb4   e-mail. It answers "Who are you?", but it doesn't prove anything.\cb1 \
+\cb4 - Authentication is when the system checks that the user really is who he says. The user\cb1 \
+\cb4   proves it with something he knows (password), has (certificate, phone, token) or is\cb1 \
+\cb4   (fingerprint). It answers "Prove it".\cb1 \
+\cb4 - After that comes authorization: the system decides what this user is allowed to do\cb1 \
+\cb4   (GRANT/REVOKE, RLS policies).\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 So the order is: identification -> authentication -> authorization.\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 In PostgreSQL:\cb1 \
+\cb4 - identification is the role name in the connection (for example -U rentaluser or the\cb1 \
+\cb4   User field in DBeaver);\cb1 \
+\cb4 - authentication is done by the server using the rules in pg_hba.conf. In my database all\cb1 \
+\cb4   rules use scram-sha-256, so the server checks the password (see Task 1, part 6);\cb1 \
+\cb4 - authorization is the role's privileges (Task 2) and RLS policies (Task 3).\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 Example from dvdrental:\cb1 \
+\cb4 	psql -h localhost -d dvdrental -U rentaluser\cb1 \
+\cb4 	-- identification: "I am rentaluser"\cb1 \
+\cb4 	-- the server finds the matching pg_hba.conf rule:\cb1 \
+\cb4 	--   host  all  all  127.0.0.1/32  scram-sha-256\cb1 \
+\cb4 	-- and asks for the password -> authentication\cb1 \
+\cb4 	-- wrong password:  FATAL: password authentication failed for user "rentaluser"\cb1 \
+\cb4 	-- correct password ("rentalpassword"): connected\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 	-- after login PostgreSQL knows who the user is:\cb1 \
+\cb4 	SELECT	session_user,		-- who logged in\cb1 \
+\cb4 			current_user;		-- whose privileges are used now\cb1 \
+\cb4 	--  session_user | current_user\cb1 \
+\cb4 	--  rentaluser   | rentaluser\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 	-- authorization is a separate step:\cb1 \
+\cb4 	SELECT	c.customer_id\cb1 \
+\cb4 	FROM	public.customer c\cb1 \
+\cb4 	WHERE	c.customer_id = 3;	-- works (GRANT SELECT from Task 2.2)\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 	SELECT	p.payment_id\cb1 \
+\cb4 	FROM	public.payment p\cb1 \
+\cb4 	WHERE	p.customer_id = 3;	-- ERROR: permission denied for table payment\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 If pg_hba.conf had "trust" for this user, PostgreSQL would accept the identification without\cb1 \
+\cb4 authentication, and anyone who types -U postgres would become postgres. This shows why these\cb1 \
+\cb4 two steps are different and both are needed.\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 Real scenario:\cb1 \
+\cb4 At the airport, showing a boarding pass with your name is identification, and the officer\cb1 \
+\cb4 comparing your face with the passport photo is authentication. In IT: typing the login of a\cb1 \
+\cb4 work account is identification, typing the password plus a code from an authenticator app\cb1 \
+\cb4 (two-factor authentication) is authentication, and what you can open after that is\cb1 \
+\cb4 authorization.\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 3. What are the recommended authentication protocols for PostgreSQL?\cb1 \
+\cb4 Authentication is set in pg_hba.conf for each type of connection, database, user and address.\cb1 \
+\cb4 Recommended methods:\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 - scram-sha-256 - the recommended password method (default since PostgreSQL 14). The\cb1 \
+\cb4   password is not sent over the network; the server stores only a salted hash.\cb1 \
+\cb4   password_encryption should also be scram-sha-256 (it is in my database).\cb1 \
+\cb4 - cert - TLS client certificates (used with hostssl). Strong and without passwords, good for\cb1 \
+\cb4   applications and services.\cb1 \
+\cb4 - gss (Kerberos) and sspi (Windows / Active Directory) - single sign-on in a company domain,\cb1 \
+\cb4   the passwords stay in the central directory.\cb1 \
+\cb4 - ldap / radius / pam - the password is checked in a central system. It is acceptable, but the\cb1 \
+\cb4   password goes to the DB server, so it should be used only with SSL (hostssl).\cb1 \
+\cb4 - peer - for local connections on Linux: the OS user name must be the same as the role name.\cb1 \
+\cb4 - oauth - new in PostgreSQL 18, for logging in through an identity provider.\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 Not recommended:\cb1 \
+\cb4 - trust - no authentication at all;\cb1 \
+\cb4 - password - sends the password as plain text;\cb1 \
+\cb4 - md5 - old and weak, it is deprecated (PostgreSQL 18 shows warnings for MD5 passwords), so\cb1 \
+\cb4   it is better to move to scram-sha-256;\cb1 \
+\cb4 - ident over TCP - it trusts the client machine, which is easy to fake.\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 Also the connection itself should be encrypted: use "hostssl" lines instead of "host", so a\cb1 \
+\cb4 client can't connect without TLS, and allow only the needed addresses. hostssl works only\cb1 \
+\cb4 when ssl = on, and in my database ssl = off (Task 1, part 6), so SSL needs to be turned on first.\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 Example from dvdrental:\cb1 \
+\cb4 	-- check that passwords are stored as SCRAM\cb1 \
+\cb4 	SHOW password_encryption;\cb1 \
+\cb4 	-- scram-sha-256\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 	SELECT	a.rolname,\cb1 \
+\cb4 			LEFT(a.rolpassword, 13)	AS password_hash_type\cb1 \
+\cb4 	FROM	pg_catalog.pg_authid a\cb1 \
+\cb4 	WHERE	a.rolname IN ('rentaluser', 'client_linda_williams');\cb1 \
+\cb4 	--        rolname         | password_hash_type\cb1 \
+\cb4 	--  rentaluser            | SCRAM-SHA-256\cb1 \
+\cb4 	--  client_linda_williams | SCRAM-SHA-256\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 	-- check which method every rule uses\cb1 \
+\cb4 	SELECT	h.type,\cb1 \
+\cb4 			h.database,\cb1 \
+\cb4 			h.user_name,\cb1 \
+\cb4 			h.address,\cb1 \
+\cb4 			h.auth_method\cb1 \
+\cb4 	FROM	pg_catalog.pg_hba_file_rules h\cb1 \
+\cb4 	ORDER BY h.line_number;\cb1 \
+\cb4 	-- in my database all 6 rules use scram-sha-256 (Task 1, part 6)\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 	-- how pg_hba.conf could look for dvdrental (the first matching line is used):\cb1 \
+\cb4 	-- TYPE     DATABASE    USER        ADDRESS          METHOD\cb1 \
+\cb4 	-- local    all         postgres                     scram-sha-256\cb1 \
+\cb4 	-- hostssl  dvdrental   +rental     10.0.0.0/24      scram-sha-256   # staff app servers\cb1 \
+\cb4 	-- hostssl  dvdrental   web_app     10.0.1.15/32     cert            # web backend (see Q4)\cb1 \
+\cb4 	-- hostssl  dvdrental   +client     0.0.0.0/0        scram-sha-256   # customers, only with TLS\cb1 \
+\cb4 	-- host     all         all         0.0.0.0/0        reject          # everything else\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 Real scenario:\cb1 \
+\cb4 In a company with Active Directory, analysts connect to the reporting database with their\cb1 \
+\cb4 Windows login through Kerberos (gss/sspi), so there is no separate DB password. When an\cb1 \
+\cb4 employee leaves, the IT team disables the AD account and the DB access is blocked at the same\cb1 \
+\cb4 time. Microservices connect with client certificates (cert), and cloud databases (AWS RDS,\cb1 \
+\cb4 Azure) use scram-sha-256 with required SSL, or tokens from IAM / Entra ID.\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 4. What is proxy authentication in PostgreSQL and what is it for?\cb1 \
+\cb4    Why does it make role-based access control easier to implement?\cb1 \
+\cb4 Proxy authentication means that one trusted account (the proxy, usually the application or a\cb1 \
+\cb4 connection pool) logs in to the database once, and then works on behalf of the real user and\cb1 \
+\cb4 takes his role and privileges. The database still knows which end user it is and checks his\cb1 \
+\cb4 rights, but the end user doesn't need his own password or direct connection to PostgreSQL.\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 How it works in PostgreSQL:\cb1 \
+\cb4 - The proxy role is created WITH LOGIN NOINHERIT and is made a member of the user roles\cb1 \
+\cb4   (GRANT client_x TO web_app). Because of NOINHERIT it has no data privileges itself.\cb1 \
+\cb4 - When a person logs in to the application, the application runs SET ROLE client_x (or\cb1 \
+\cb4   SET LOCAL ROLE inside a transaction). After that current_user = client_x, so all GRANTs and\cb1 \
+\cb4   RLS policies of client_x are used, but session_user stays web_app, so it is still visible\cb1 \
+\cb4   who really connected. RESET ROLE goes back to the proxy.\cb1 \
+\cb4 - There is also user name mapping in pg_ident.conf: one system / certificate / Kerberos user\cb1 \
+\cb4   can be allowed to log in as several database roles.\cb1 \
+\cb4 - PostgREST and Supabase work exactly like this: one "authenticator" role and SET ROLE to the\cb1 \
+\cb4   user's role for every request.\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 Why it is useful:\cb1 \
+\cb4 - the application keeps a small pool of connections with one login, instead of opening a new\cb1 \
+\cb4   connection with a new password for every customer;\cb1 \
+\cb4 - end users have no database passwords, so there are fewer secrets to manage or leak;\cb1 \
+\cb4 - users can't connect to the database directly, only through the application;\cb1 \
+\cb4 - the database still checks the rights of the real user, the application doesn't just see\cb1 \
+\cb4   everything.\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 Why it makes RBAC from Tasks 2-3 easier:\cb1 \
+\cb4 - Privileges and RLS policies are written once for the group roles (rental, client). The\cb1 \
+\cb4   application doesn't need to repeat the checks in every query\cb1 \
+\cb4   (like WHERE customer_id = :current_customer), because after SET ROLE the database applies\cb1 \
+\cb4   the right GRANTs and policies itself.\cb1 \
+\cb4 - To add a new customer I only need CREATE ROLE client_x NOLOGIN, GRANT client TO client_x and\cb1 \
+\cb4   GRANT client_x TO web_app. No password, no changes in pg_hba.conf, no new policy, because\cb1 \
+\cb4   the Task 3 policies find the customer by the role name.\cb1 \
+\cb4 - Without a proxy, the application would either connect as one strong user that sees\cb1 \
+\cb4   everything (then RBAC and RLS don't help), or every user would need his own login and\cb1 \
+\cb4   connection, which is hard to manage when there are many users.\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 Example from dvdrental (I used customer 2, PATRICIA JOHNSON, who has 54 rentals):\cb1 \
+\cb4 	-- the proxy account of the website\cb1 \
+\cb4 	CREATE ROLE web_app WITH LOGIN NOINHERIT PASSWORD 'app_pwd';\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 	-- role for the customer, without its own login, member of group "client" from Task 3\cb1 \
+\cb4 	CREATE ROLE client_patricia_johnson WITH NOLOGIN;\cb1 \
+\cb4 	GRANT client TO client_patricia_johnson;			-- privileges + RLS from Task 3\cb1 \
+\cb4 	GRANT client_patricia_johnson TO web_app;			-- web_app can act as this customer\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 	-- the website connects once as web_app\cb1 \
+\cb4 	SET SESSION AUTHORIZATION web_app;		-- in DBeaver this simulates logging in as web_app\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 	SELECT	session_user,\cb1 \
+\cb4 			current_user;\cb1 \
+\cb4 	--  session_user | current_user\cb1 \
+\cb4 	--  web_app      | web_app\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 	SELECT	COUNT(*)	AS rental_count\cb1 \
+\cb4 	FROM	public.rental r\cb1 \
+\cb4 	WHERE	r.customer_id = 2;\cb1 \
+\cb4 	-- ERROR: permission denied for table rental   (NOINHERIT: the proxy itself has no rights)\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 	-- Patricia logged in on the website -> the application switches to her role\cb1 \
+\cb4 	SET ROLE client_patricia_johnson;\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 	SELECT	session_user,\cb1 \
+\cb4 			current_user;\cb1 \
+\cb4 	--  session_user | current_user\cb1 \
+\cb4 	--  web_app      | client_patricia_johnson\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 	SELECT	COUNT(*)	AS rental_count\cb1 \
+\cb4 	FROM	public.rental r;\cb1 \
+\cb4 	-- rental_count = 54   (no WHERE, but RLS from Task 3 returns only her rows)\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 	RESET ROLE;					-- back to the proxy\cb1 \
+\cb4 	RESET SESSION AUTHORIZATION;	-- back to postgres\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 	-- clean up\cb1 \
+\cb4 	DROP ROLE client_patricia_johnson;\cb1 \
+\cb4 	DROP ROLE web_app;\cb1 \
+\cb4 \'a0\cb1 \
+\cb4 Real scenario:\cb1 \
+\cb4 An online shop or a mobile app with thousands of customers. Customers log in on the website\cb1 \
+\cb4 (for example with Google), the backend keeps a pool of about 20 connections as web_app, and\cb1 \
+\cb4 for each request runs SET LOCAL ROLE <customer role> inside the transaction. Every customer\cb1 \
+\cb4 sees only his own orders and payments because of RLS, and the DBA manages access with a few\cb1 \
+\cb4 group roles instead of thousands of passwords.\cb1 \
+}
