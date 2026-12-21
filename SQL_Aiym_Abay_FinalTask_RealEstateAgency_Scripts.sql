@@ -3,9 +3,12 @@
 
    The script is RERUNNABLE: every object is created with IF NOT EXISTS or
    CREATE OR REPLACE, constraints are dropped (IF EXISTS) before they are
-   added, and every INSERT is protected by ON CONFLICT DO NOTHING or
-   NOT EXISTS on a natural key, so running it again produces no errors and
-   no duplicate rows.
+   added, every INSERT is protected by ON CONFLICT DO NOTHING or NOT EXISTS
+   on a natural key, and the function calls in section 8 are guarded, so
+   running it again produces no errors and no duplicate rows.
+
+   Every object is written with its schema (real_estate.<object>), so the
+   script does not depend on the session search_path.
 
    Naming rules used for all constraints:
      pk_<table>              primary key
@@ -22,30 +25,27 @@
      5. Function 5.2 - add a new deal (transaction) by natural keys
      6. View - analytics for the most recent quarter
      7. Read-only manager role
+     8. Function calls (tests), rerunnable
 */
 
 
 /*
    0. DATABASE AND SCHEMA
-   PostgreSQL has no CREATE DATABASE IF NOT EXISTS, and CREATE DATABASE
-   cannot run inside a transaction or a DO block. The psql \gexec pattern
-   below executes CREATE DATABASE only when the database does not exist,
-   so this step is both runnable and rerunnable. \connect then switches the
-   session to the new database.
+   CREATE DATABASE cannot run inside a transaction or a DO block, and
+   PostgreSQL has no CREATE DATABASE IF NOT EXISTS. To keep the script
+   runnable in any client (psql, DBeaver, pgAdmin), the statement is left
+   as a comment:
 
-   \gexec and \connect are psql commands. In DBeaver or pgAdmin, run
-   "CREATE DATABASE real_estate_agency_db;" first on its own, connect to
-   real_estate_agency_db, and run the script from CREATE SCHEMA onwards.
+   1) Run this line once, on its own, while connected to "postgres":
+
+      -- CREATE DATABASE real_estate_agency_db;
+
+   2) Connect to real_estate_agency_db.
+   3) Run the rest of this script (it can be rerun any number of times).
 */
-SELECT 'CREATE DATABASE real_estate_agency_db'
-WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'real_estate_agency_db')
-\gexec
-
-\connect real_estate_agency_db
 
 -- dedicated schema keeps the domain objects apart from "public".
 CREATE SCHEMA IF NOT EXISTS real_estate;
-SET search_path TO real_estate;
 
 
 /*
@@ -62,7 +62,7 @@ SET search_path TO real_estate;
 -- city and region text is not repeated in every listing (3NF: the region
 -- depends on the city, not on the property).
 
-CREATE TABLE IF NOT EXISTS city (
+CREATE TABLE IF NOT EXISTS real_estate.city (
     city_id     BIGINT GENERATED ALWAYS AS IDENTITY,
     city_name   VARCHAR(100) NOT NULL,
     region_name VARCHAR(100) NOT NULL,
@@ -70,14 +70,14 @@ CREATE TABLE IF NOT EXISTS city (
 );
 
 -- 1.2 property_type - lookup table: apartment, house, office and so on.
-CREATE TABLE IF NOT EXISTS property_type (
+CREATE TABLE IF NOT EXISTS real_estate.property_type (
     property_type_id BIGINT GENERATED ALWAYS AS IDENTITY,
     type_name        VARCHAR(50) NOT NULL,
     CONSTRAINT pk_property_type PRIMARY KEY (property_type_id)
 );
 
 -- 1.3 feature - amenities a property may have (balcony, parking and so on).
-CREATE TABLE IF NOT EXISTS feature (
+CREATE TABLE IF NOT EXISTS real_estate.feature (
     feature_id   BIGINT GENERATED ALWAYS AS IDENTITY,
     feature_name VARCHAR(100) NOT NULL,
     CONSTRAINT pk_feature PRIMARY KEY (feature_id)
@@ -88,7 +88,7 @@ CREATE TABLE IF NOT EXISTS feature (
 -- last_name, cannot be written directly and is convenient for reports.
 -- phone is VARCHAR, not a number, to keep "+" and leading zeros.
 
-CREATE TABLE IF NOT EXISTS client (
+CREATE TABLE IF NOT EXISTS real_estate.client (
     client_id     BIGINT GENERATED ALWAYS AS IDENTITY,
     first_name    VARCHAR(50)  NOT NULL,
     last_name     VARCHAR(50)  NOT NULL,
@@ -102,7 +102,7 @@ CREATE TABLE IF NOT EXISTS client (
 
 -- 1.5 agent - employees of the agency.
 -- commission_rate is a fraction (0.0300 = 3 %); NUMERIC(5,4) keeps 4 decimals.
-CREATE TABLE IF NOT EXISTS agent (
+CREATE TABLE IF NOT EXISTS real_estate.agent (
     agent_id        BIGINT GENERATED ALWAYS AS IDENTITY,
     first_name      VARCHAR(50)  NOT NULL,
     last_name       VARCHAR(50)  NOT NULL,
@@ -120,7 +120,7 @@ CREATE TABLE IF NOT EXISTS agent (
 -- area, so it is always in sync. room_count is SMALLINT because a property
 -- never has more than 32 767 rooms.
 
-CREATE TABLE IF NOT EXISTS property (
+CREATE TABLE IF NOT EXISTS real_estate.property (
     property_id      BIGINT GENERATED ALWAYS AS IDENTITY,
     property_type_id BIGINT        NOT NULL,
     city_id          BIGINT        NOT NULL,
@@ -133,9 +133,9 @@ CREATE TABLE IF NOT EXISTS property (
     listed_date      DATE          NOT NULL DEFAULT CURRENT_DATE,
     status           VARCHAR(20)   NOT NULL DEFAULT 'available',
     CONSTRAINT pk_property PRIMARY KEY (property_id),
-    CONSTRAINT fk_property_property_type FOREIGN KEY (property_type_id) REFERENCES property_type (property_type_id),
-    CONSTRAINT fk_property_city          FOREIGN KEY (city_id)          REFERENCES city (city_id),
-    CONSTRAINT fk_property_client        FOREIGN KEY (owner_client_id)  REFERENCES client (client_id)
+    CONSTRAINT fk_property_property_type FOREIGN KEY (property_type_id) REFERENCES real_estate.property_type (property_type_id),
+    CONSTRAINT fk_property_city          FOREIGN KEY (city_id)          REFERENCES real_estate.city (city_id),
+    CONSTRAINT fk_property_client        FOREIGN KEY (owner_client_id)  REFERENCES real_estate.client (client_id)
 );
 
 -- 1.7 property_feature - bridge table that resolves the MANY-TO-MANY
@@ -143,18 +143,18 @@ CREATE TABLE IF NOT EXISTS property (
 -- same feature from being linked to the same property twice. ON DELETE
 -- CASCADE: when a property is deleted, its feature links have no meaning.
 
-CREATE TABLE IF NOT EXISTS property_feature (
+CREATE TABLE IF NOT EXISTS real_estate.property_feature (
     property_id BIGINT NOT NULL,
     feature_id  BIGINT NOT NULL,
     CONSTRAINT pk_property_feature PRIMARY KEY (property_id, feature_id),
-    CONSTRAINT fk_property_feature_property FOREIGN KEY (property_id) REFERENCES property (property_id) ON DELETE CASCADE,
-    CONSTRAINT fk_property_feature_feature  FOREIGN KEY (feature_id)  REFERENCES feature (feature_id)
+    CONSTRAINT fk_property_feature_property FOREIGN KEY (property_id) REFERENCES real_estate.property (property_id) ON DELETE CASCADE,
+    CONSTRAINT fk_property_feature_feature  FOREIGN KEY (feature_id)  REFERENCES real_estate.feature (feature_id)
 );
 
 -- 1.8 viewing - a client visits a property together with an agent.
 -- client_feedback is optional, so it is the only nullable column.
 
-CREATE TABLE IF NOT EXISTS viewing (
+CREATE TABLE IF NOT EXISTS real_estate.viewing (
     viewing_id       BIGINT GENERATED ALWAYS AS IDENTITY,
     property_id      BIGINT      NOT NULL,
     client_id        BIGINT      NOT NULL,
@@ -162,9 +162,9 @@ CREATE TABLE IF NOT EXISTS viewing (
     viewing_datetime TIMESTAMPTZ NOT NULL,
     client_feedback  TEXT,
     CONSTRAINT pk_viewing PRIMARY KEY (viewing_id),
-    CONSTRAINT fk_viewing_property FOREIGN KEY (property_id) REFERENCES property (property_id),
-    CONSTRAINT fk_viewing_client   FOREIGN KEY (client_id)   REFERENCES client (client_id),
-    CONSTRAINT fk_viewing_agent    FOREIGN KEY (agent_id)    REFERENCES agent (agent_id)
+    CONSTRAINT fk_viewing_property FOREIGN KEY (property_id) REFERENCES real_estate.property (property_id),
+    CONSTRAINT fk_viewing_client   FOREIGN KEY (client_id)   REFERENCES real_estate.client (client_id),
+    CONSTRAINT fk_viewing_agent    FOREIGN KEY (agent_id)    REFERENCES real_estate.agent (agent_id)
 );
 
 -- 1.9 deal - the TRANSACTION table: a sale or a rental closed by an agent.
@@ -174,7 +174,7 @@ CREATE TABLE IF NOT EXISTS viewing (
 -- rate changes later. commission_amount is derived from it as a STORED
 -- generated column
 
-CREATE TABLE IF NOT EXISTS deal (
+CREATE TABLE IF NOT EXISTS real_estate.deal (
     deal_id           BIGINT GENERATED ALWAYS AS IDENTITY,
     property_id       BIGINT        NOT NULL,
     client_id         BIGINT        NOT NULL,
@@ -185,9 +185,9 @@ CREATE TABLE IF NOT EXISTS deal (
     commission_rate   NUMERIC(5,4)  NOT NULL,
     commission_amount NUMERIC(14,2) GENERATED ALWAYS AS (ROUND(deal_amount * commission_rate, 2)) STORED,
     CONSTRAINT pk_deal PRIMARY KEY (deal_id),
-    CONSTRAINT fk_deal_property FOREIGN KEY (property_id) REFERENCES property (property_id),
-    CONSTRAINT fk_deal_client   FOREIGN KEY (client_id)   REFERENCES client (client_id),
-    CONSTRAINT fk_deal_agent    FOREIGN KEY (agent_id)    REFERENCES agent (agent_id)
+    CONSTRAINT fk_deal_property FOREIGN KEY (property_id) REFERENCES real_estate.property (property_id),
+    CONSTRAINT fk_deal_client   FOREIGN KEY (client_id)   REFERENCES real_estate.client (client_id),
+    CONSTRAINT fk_deal_agent    FOREIGN KEY (agent_id)    REFERENCES real_estate.agent (agent_id)
 );
 
 
@@ -202,146 +202,146 @@ CREATE TABLE IF NOT EXISTS deal (
 -- chk_deal_date_after_2026: the agency registers deals in this system only
 -- from 2026 (task requirement: date greater than 1 January 2026).
 
-ALTER TABLE deal DROP CONSTRAINT IF EXISTS chk_deal_date_after_2026;
-ALTER TABLE deal ADD CONSTRAINT chk_deal_date_after_2026
+ALTER TABLE real_estate.deal DROP CONSTRAINT IF EXISTS chk_deal_date_after_2026;
+ALTER TABLE real_estate.deal ADD CONSTRAINT chk_deal_date_after_2026
     CHECK (deal_date > DATE '2026-01-01');
 
 -- chk_viewing_datetime_after_2026: the same rule for viewings, so that no
 -- viewing is dated before the system started.
 
-ALTER TABLE viewing DROP CONSTRAINT IF EXISTS chk_viewing_datetime_after_2026;
-ALTER TABLE viewing ADD CONSTRAINT chk_viewing_datetime_after_2026
+ALTER TABLE real_estate.viewing DROP CONSTRAINT IF EXISTS chk_viewing_datetime_after_2026;
+ALTER TABLE real_estate.viewing ADD CONSTRAINT chk_viewing_datetime_after_2026
     CHECK (viewing_datetime > TIMESTAMPTZ '2026-01-01 00:00:00+00');
 
 -- chk_property_area_positive: a measured area must be greater than zero;
 -- zero would also cause division by zero in price_per_sqm.
 
-ALTER TABLE property DROP CONSTRAINT IF EXISTS chk_property_area_positive;
-ALTER TABLE property ADD CONSTRAINT chk_property_area_positive
+ALTER TABLE real_estate.property DROP CONSTRAINT IF EXISTS chk_property_area_positive;
+ALTER TABLE real_estate.property ADD CONSTRAINT chk_property_area_positive
     CHECK (area_sqm > 0);
 
 -- chk_property_price_non_negative: a listing price cannot be negative
 -- (zero is allowed for a property listed "price on request").
 
-ALTER TABLE property DROP CONSTRAINT IF EXISTS chk_property_price_non_negative;
-ALTER TABLE property ADD CONSTRAINT chk_property_price_non_negative
+ALTER TABLE real_estate.property DROP CONSTRAINT IF EXISTS chk_property_price_non_negative;
+ALTER TABLE real_estate.property ADD CONSTRAINT chk_property_price_non_negative
     CHECK (listing_price >= 0);
 
 -- chk_property_room_count_non_negative: the number of rooms cannot be
 -- negative (zero is valid for a land plot).
 
-ALTER TABLE property DROP CONSTRAINT IF EXISTS chk_property_room_count_non_negative;
-ALTER TABLE property ADD CONSTRAINT chk_property_room_count_non_negative
+ALTER TABLE real_estate.property DROP CONSTRAINT IF EXISTS chk_property_room_count_non_negative;
+ALTER TABLE real_estate.property ADD CONSTRAINT chk_property_room_count_non_negative
     CHECK (room_count >= 0);
 
 -- chk_deal_amount_positive: a closed deal always has a real amount, so zero
 -- and negative amounts are rejected.
 
-ALTER TABLE deal DROP CONSTRAINT IF EXISTS chk_deal_amount_positive;
-ALTER TABLE deal ADD CONSTRAINT chk_deal_amount_positive
+ALTER TABLE real_estate.deal DROP CONSTRAINT IF EXISTS chk_deal_amount_positive;
+ALTER TABLE real_estate.deal ADD CONSTRAINT chk_deal_amount_positive
     CHECK (deal_amount > 0);
 
 -- chk_property_status_values: a property can only be in one of these listing
 -- states. A CHECK is used instead of an ENUM type because it is easier to
 -- change later with ALTER TABLE.
 
-ALTER TABLE property DROP CONSTRAINT IF EXISTS chk_property_status_values;
-ALTER TABLE property ADD CONSTRAINT chk_property_status_values
+ALTER TABLE real_estate.property DROP CONSTRAINT IF EXISTS chk_property_status_values;
+ALTER TABLE real_estate.property ADD CONSTRAINT chk_property_status_values
     CHECK (status IN ('available', 'reserved', 'sold', 'rented', 'withdrawn'));
 
 -- chk_deal_type_values: the agency closes only two kinds of deals - a sale
 -- or a rental.
 
-ALTER TABLE deal DROP CONSTRAINT IF EXISTS chk_deal_type_values;
-ALTER TABLE deal ADD CONSTRAINT chk_deal_type_values
+ALTER TABLE real_estate.deal DROP CONSTRAINT IF EXISTS chk_deal_type_values;
+ALTER TABLE real_estate.deal ADD CONSTRAINT chk_deal_type_values
     CHECK (deal_type IN ('sale', 'rent'));
 
 -- chk_client_type_values: the main role of a client in the agency; only these
 -- four roles exist in the business.
 
-ALTER TABLE client DROP CONSTRAINT IF EXISTS chk_client_type_values;
-ALTER TABLE client ADD CONSTRAINT chk_client_type_values
+ALTER TABLE real_estate.client DROP CONSTRAINT IF EXISTS chk_client_type_values;
+ALTER TABLE real_estate.client ADD CONSTRAINT chk_client_type_values
     CHECK (client_type IN ('buyer', 'seller', 'tenant', 'landlord'));
 
 -- chk_agent_commission_rate_range: an agent's commission is a fraction from
 -- 0 % to 20 %; this stops typing errors such as 3 instead of 0.03.
 
-ALTER TABLE agent DROP CONSTRAINT IF EXISTS chk_agent_commission_rate_range;
-ALTER TABLE agent ADD CONSTRAINT chk_agent_commission_rate_range
+ALTER TABLE real_estate.agent DROP CONSTRAINT IF EXISTS chk_agent_commission_rate_range;
+ALTER TABLE real_estate.agent ADD CONSTRAINT chk_agent_commission_rate_range
     CHECK (commission_rate BETWEEN 0 AND 0.20);
 
 -- chk_deal_commission_rate_range: the rate copied into a deal follows the same
 -- 0-20 % rule as the agent's rate.
 
-ALTER TABLE deal DROP CONSTRAINT IF EXISTS chk_deal_commission_rate_range;
-ALTER TABLE deal ADD CONSTRAINT chk_deal_commission_rate_range
+ALTER TABLE real_estate.deal DROP CONSTRAINT IF EXISTS chk_deal_commission_rate_range;
+ALTER TABLE real_estate.deal ADD CONSTRAINT chk_deal_commission_rate_range
     CHECK (commission_rate BETWEEN 0 AND 0.20);
 
 -- chk_client_email_format: a simple format check (text@text.domain), so that
 -- an e-mail, which is the natural key of a client, is not saved with typos
 -- like a missing "@".
 
-ALTER TABLE client DROP CONSTRAINT IF EXISTS chk_client_email_format;
-ALTER TABLE client ADD CONSTRAINT chk_client_email_format
+ALTER TABLE real_estate.client DROP CONSTRAINT IF EXISTS chk_client_email_format;
+ALTER TABLE real_estate.client ADD CONSTRAINT chk_client_email_format
     CHECK (email ~* '^[^@\s]+@[^@\s]+\.[a-z]{2,}$');
 
 -- chk_agent_email_format: the same format check for agents, whose e-mail is
 -- also their natural key.
 
-ALTER TABLE agent DROP CONSTRAINT IF EXISTS chk_agent_email_format;
-ALTER TABLE agent ADD CONSTRAINT chk_agent_email_format
+ALTER TABLE real_estate.agent DROP CONSTRAINT IF EXISTS chk_agent_email_format;
+ALTER TABLE real_estate.agent ADD CONSTRAINT chk_agent_email_format
     CHECK (email ~* '^[^@\s]+@[^@\s]+\.[a-z]{2,}$');
 
 --UNIQUE constraints (natural keys)
 -- They prevent duplicate rows and are the targets of ON CONFLICT in the DML.
 
 -- uq_city_name_region: a city name is unique within its region.
-ALTER TABLE city DROP CONSTRAINT IF EXISTS uq_city_name_region;
-ALTER TABLE city ADD CONSTRAINT uq_city_name_region
+ALTER TABLE real_estate.city DROP CONSTRAINT IF EXISTS uq_city_name_region;
+ALTER TABLE real_estate.city ADD CONSTRAINT uq_city_name_region
     UNIQUE (city_name, region_name);
 
 -- uq_property_type_name: each property type exists only once.
-ALTER TABLE property_type DROP CONSTRAINT IF EXISTS uq_property_type_name;
-ALTER TABLE property_type ADD CONSTRAINT uq_property_type_name
+ALTER TABLE real_estate.property_type DROP CONSTRAINT IF EXISTS uq_property_type_name;
+ALTER TABLE real_estate.property_type ADD CONSTRAINT uq_property_type_name
     UNIQUE (type_name);
 
 -- uq_feature_name: each feature exists only once.
-ALTER TABLE feature DROP CONSTRAINT IF EXISTS uq_feature_name;
-ALTER TABLE feature ADD CONSTRAINT uq_feature_name
+ALTER TABLE real_estate.feature DROP CONSTRAINT IF EXISTS uq_feature_name;
+ALTER TABLE real_estate.feature ADD CONSTRAINT uq_feature_name
     UNIQUE (feature_name);
 
 -- uq_client_email: the e-mail identifies a client; two clients cannot share it.
-ALTER TABLE client DROP CONSTRAINT IF EXISTS uq_client_email;
-ALTER TABLE client ADD CONSTRAINT uq_client_email
+ALTER TABLE real_estate.client DROP CONSTRAINT IF EXISTS uq_client_email;
+ALTER TABLE real_estate.client ADD CONSTRAINT uq_client_email
     UNIQUE (email);
 
 -- uq_agent_email: the e-mail identifies an agent; two agents cannot share it.
-ALTER TABLE agent DROP CONSTRAINT IF EXISTS uq_agent_email;
-ALTER TABLE agent ADD CONSTRAINT uq_agent_email
+ALTER TABLE real_estate.agent DROP CONSTRAINT IF EXISTS uq_agent_email;
+ALTER TABLE real_estate.agent ADD CONSTRAINT uq_agent_email
     UNIQUE (email);
 
 -- uq_property_address_city: one address in one city is one property.
-ALTER TABLE property DROP CONSTRAINT IF EXISTS uq_property_address_city;
-ALTER TABLE property ADD CONSTRAINT uq_property_address_city
+ALTER TABLE real_estate.property DROP CONSTRAINT IF EXISTS uq_property_address_city;
+ALTER TABLE real_estate.property ADD CONSTRAINT uq_property_address_city
     UNIQUE (street_address, city_id);
 
 -- uq_deal_property_client_type: the same client cannot buy, or rent, the same
 -- property twice.
-ALTER TABLE deal DROP CONSTRAINT IF EXISTS uq_deal_property_client_type;
-ALTER TABLE deal ADD CONSTRAINT uq_deal_property_client_type
+ALTER TABLE real_estate.deal DROP CONSTRAINT IF EXISTS uq_deal_property_client_type;
+ALTER TABLE real_estate.deal ADD CONSTRAINT uq_deal_property_client_type
     UNIQUE (property_id, client_id, deal_type);
 
 -- uq_viewing_property_client_datetime: a client cannot be booked for two
 -- viewings of the same property at the same moment.
-ALTER TABLE viewing DROP CONSTRAINT IF EXISTS uq_viewing_property_client_datetime;
-ALTER TABLE viewing ADD CONSTRAINT uq_viewing_property_client_datetime
+ALTER TABLE real_estate.viewing DROP CONSTRAINT IF EXISTS uq_viewing_property_client_datetime;
+ALTER TABLE real_estate.viewing ADD CONSTRAINT uq_viewing_property_client_datetime
     UNIQUE (property_id, client_id, viewing_datetime);
 
 -- NOT NULL added with ALTER TABLE
 
 -- client.phone: the agency must always be able to call a client, so the phone
 -- number is required. SET NOT NULL can be run again without an error.
-ALTER TABLE client ALTER COLUMN phone SET NOT NULL;
+ALTER TABLE real_estate.client ALTER COLUMN phone SET NOT NULL;
 
 
 /*
@@ -358,7 +358,7 @@ ALTER TABLE client ALTER COLUMN phone SET NOT NULL;
      duplicates when the script is run again.
 */
 
-INSERT INTO city (city_name, region_name)
+INSERT INTO real_estate.city (city_name, region_name)
 VALUES ('Astana',    'Astana City'),
        ('Almaty',    'Almaty City'),
        ('Shymkent',  'Shymkent City'),
@@ -367,17 +367,17 @@ VALUES ('Astana',    'Astana City'),
        ('Atyrau',    'Atyrau Region')
 ON CONFLICT ON CONSTRAINT uq_city_name_region DO NOTHING;
 
-INSERT INTO property_type (type_name)
+INSERT INTO real_estate.property_type (type_name)
 VALUES ('apartment'), ('house'), ('townhouse'), ('office'), ('retail space'), ('land plot')
 ON CONFLICT ON CONSTRAINT uq_property_type_name DO NOTHING;
 
-INSERT INTO feature (feature_name)
+INSERT INTO real_estate.feature (feature_name)
 VALUES ('balcony'), ('underground parking'), ('furnished'), ('elevator'),
        ('air conditioning'), ('garden'), ('security'), ('renovated')
 ON CONFLICT ON CONSTRAINT uq_feature_name DO NOTHING;
 
 -- registered_at is left out, so DEFAULT CURRENT_TIMESTAMP is applied.
-INSERT INTO client (first_name, last_name, email, phone, client_type)
+INSERT INTO real_estate.client (first_name, last_name, email, phone, client_type)
 VALUES ('Dana',    'Seitkali',  'dana.seitkali@mail.kz',     '+77011112233', 'seller'),
        ('Arman',   'Bekov',     'arman.bekov@mail.kz',       '+77012223344', 'landlord'),
        ('Madina',  'Utepova',   'madina.utepova@mail.kz',    '+77013334455', 'seller'),
@@ -392,7 +392,7 @@ ON CONFLICT ON CONSTRAINT uq_client_email DO NOTHING;
 
 -- is_active is left out, so DEFAULT TRUE is applied. commission_rate is given
 -- here because these agents have individual rates.
-INSERT INTO agent (first_name, last_name, email, phone, hire_date, commission_rate)
+INSERT INTO real_estate.agent (first_name, last_name, email, phone, hire_date, commission_rate)
 VALUES ('Aigerim',   'Sultanova', 'a.sultanova@homekey.kz', '+77071230001', CURRENT_DATE - INTERVAL '3 years',   0.0350),
        ('Bauyrzhan', 'Akhmetov',  'b.akhmetov@homekey.kz',  '+77071230002', CURRENT_DATE - INTERVAL '2 years',   0.0300),
        ('Zhanna',    'Mukanova',  'z.mukanova@homekey.kz',  '+77071230003', CURRENT_DATE - INTERVAL '18 months', 0.0250),
@@ -400,15 +400,15 @@ VALUES ('Aigerim',   'Sultanova', 'a.sultanova@homekey.kz', '+77071230001', CURR
 ON CONFLICT ON CONSTRAINT uq_agent_email DO NOTHING;
 
 -- commission_rate is left out for these agents, so DEFAULT 0.03 is applied.
-INSERT INTO agent (first_name, last_name, email, phone, hire_date)
+INSERT INTO real_estate.agent (first_name, last_name, email, phone, hire_date)
 VALUES ('Asel',  'Karimova', 'a.karimova@homekey.kz', '+77071230005', CURRENT_DATE - INTERVAL '8 months'),
        ('Marat', 'Zhunusov', 'm.zhunusov@homekey.kz', '+77071230006', CURRENT_DATE - INTERVAL '5 months')
 ON CONFLICT ON CONSTRAINT uq_agent_email DO NOTHING;
 
 -- status is left out, so DEFAULT 'available' is applied (it is updated after
 -- the deals are inserted below).
-INSERT INTO property (property_type_id, city_id, owner_client_id, street_address,
-                      area_sqm, room_count, listing_price, listed_date)
+INSERT INTO real_estate.property (property_type_id, city_id, owner_client_id, street_address,
+                                  area_sqm, room_count, listing_price, listed_date)
 SELECT pt.property_type_id,
        c.city_id,
        cl.client_id,
@@ -428,13 +428,13 @@ FROM (VALUES
         ('land plot',    'Atyrau',    'arman.bekov@mail.kz',      'Satpayev St 3, plot 12',        1000.00, 0,  15000000.00, 55),
         ('apartment',    'Astana',    'madina.utepova@mail.kz',   'Turan Ave 19, apt 101',           45.00, 1,    250000.00, 40)
      ) AS v (type_name, city_name, owner_email, street_address, area_sqm, room_count, listing_price, days_ago)
-JOIN property_type pt ON LOWER(pt.type_name) = LOWER(v.type_name)
-JOIN city          c  ON LOWER(c.city_name)  = LOWER(v.city_name)
-JOIN client        cl ON LOWER(cl.email)     = LOWER(v.owner_email)
+JOIN real_estate.property_type pt ON LOWER(pt.type_name) = LOWER(v.type_name)
+JOIN real_estate.city          c  ON LOWER(c.city_name)  = LOWER(v.city_name)
+JOIN real_estate.client        cl ON LOWER(cl.email)     = LOWER(v.owner_email)
 ON CONFLICT ON CONSTRAINT uq_property_address_city DO NOTHING;
 
 -- Bridge table (many-to-many): rows are found by address, city and feature name.
-INSERT INTO property_feature (property_id, feature_id)
+INSERT INTO real_estate.property_feature (property_id, feature_id)
 SELECT p.property_id,
        f.feature_id
 FROM (VALUES
@@ -453,10 +453,10 @@ FROM (VALUES
         ('Turan Ave 19, apt 101',         'Astana',    'furnished'),
         ('Turan Ave 19, apt 101',         'Astana',    'elevator')
      ) AS v (street_address, city_name, feature_name)
-JOIN city     c ON LOWER(c.city_name)       = LOWER(v.city_name)
-JOIN property p ON LOWER(p.street_address)  = LOWER(v.street_address)
-               AND p.city_id                = c.city_id
-JOIN feature  f ON LOWER(f.feature_name)    = LOWER(v.feature_name)
+JOIN real_estate.city     c ON LOWER(c.city_name)       = LOWER(v.city_name)
+JOIN real_estate.property p ON LOWER(p.street_address)  = LOWER(v.street_address)
+                           AND p.city_id                = c.city_id
+JOIN real_estate.feature  f ON LOWER(f.feature_name)    = LOWER(v.feature_name)
 ON CONFLICT ON CONSTRAINT pk_property_feature DO NOTHING;
 
 -- Viewings during the last 3 months; client_feedback may be NULL.
@@ -465,7 +465,7 @@ ON CONFLICT ON CONSTRAINT pk_property_feature DO NOTHING;
 -- NOT EXISTS on the business key (same property, client and agent) and not
 -- on the datetime.
 
-INSERT INTO viewing (property_id, client_id, agent_id, viewing_datetime, client_feedback)
+INSERT INTO real_estate.viewing (property_id, client_id, agent_id, viewing_datetime, client_feedback)
 SELECT p.property_id,
        cl.client_id,
        a.agent_id,
@@ -481,13 +481,13 @@ FROM (VALUES
         ('Bukhar Zhyrau Ave 30, apt 7',   'Karaganda', 'kamila.ospanova@mail.kz',   'm.zhunusov@homekey.kz',  30, TIME '17:00', NULL),
         ('Turan Ave 19, apt 101',         'Astana',    'daniyar.tulegenov@mail.kz', 'a.karimova@homekey.kz',  25, TIME '19:00', 'Wants to move in next week')
      ) AS v (street_address, city_name, client_email, agent_email, days_ago, visit_time, feedback)
-JOIN city     c  ON LOWER(c.city_name)      = LOWER(v.city_name)
-JOIN property p  ON LOWER(p.street_address) = LOWER(v.street_address)
-                AND p.city_id               = c.city_id
-JOIN client   cl ON LOWER(cl.email)         = LOWER(v.client_email)
-JOIN agent    a  ON LOWER(a.email)          = LOWER(v.agent_email)
+JOIN real_estate.city     c  ON LOWER(c.city_name)      = LOWER(v.city_name)
+JOIN real_estate.property p  ON LOWER(p.street_address) = LOWER(v.street_address)
+                            AND p.city_id               = c.city_id
+JOIN real_estate.client   cl ON LOWER(cl.email)         = LOWER(v.client_email)
+JOIN real_estate.agent    a  ON LOWER(a.email)          = LOWER(v.agent_email)
 WHERE NOT EXISTS (SELECT 1
-                  FROM viewing x
+                  FROM real_estate.viewing x
                   WHERE x.property_id = p.property_id
                     AND x.client_id   = cl.client_id
                     AND x.agent_id    = a.agent_id);
@@ -495,7 +495,7 @@ WHERE NOT EXISTS (SELECT 1
 -- Deals (transactions) during the last 3 months.
 -- commission_rate is taken from the agent row (not hardcoded);
 -- commission_amount is calculated by the database (generated column).
-INSERT INTO deal (property_id, client_id, agent_id, deal_type, deal_date, deal_amount, commission_rate)
+INSERT INTO real_estate.deal (property_id, client_id, agent_id, deal_type, deal_date, deal_amount, commission_rate)
 SELECT p.property_id,
        cl.client_id,
        a.agent_id,
@@ -513,20 +513,20 @@ FROM (VALUES
         ('Turan Ave 19, apt 101',         'Astana',    'daniyar.tulegenov@mail.kz', 'a.karimova@homekey.kz',  'rent', 15,    250000.00),
         ('Abilkayir Khan Ave 44',         'Aktobe',    'timur.kassymov@mail.kz',    'r.omarov@homekey.kz',    'rent', 10,    580000.00)
      ) AS v (street_address, city_name, client_email, agent_email, deal_type, days_ago, deal_amount)
-JOIN city     c  ON LOWER(c.city_name)      = LOWER(v.city_name)
-JOIN property p  ON LOWER(p.street_address) = LOWER(v.street_address)
-                AND p.city_id               = c.city_id
-JOIN client   cl ON LOWER(cl.email)         = LOWER(v.client_email)
-JOIN agent    a  ON LOWER(a.email)          = LOWER(v.agent_email)
+JOIN real_estate.city     c  ON LOWER(c.city_name)      = LOWER(v.city_name)
+JOIN real_estate.property p  ON LOWER(p.street_address) = LOWER(v.street_address)
+                            AND p.city_id               = c.city_id
+JOIN real_estate.client   cl ON LOWER(cl.email)         = LOWER(v.client_email)
+JOIN real_estate.agent    a  ON LOWER(a.email)          = LOWER(v.agent_email)
 ON CONFLICT ON CONSTRAINT uq_deal_property_client_type DO NOTHING;
 
 -- Keep property.status consistent with the deals inserted above
 -- (sale -> 'sold', rent -> 'rented'). Only properties that are still
 -- 'available' are changed, so a rerun changes nothing.
 
-UPDATE property p
+UPDATE real_estate.property p
 SET    status = CASE LOWER(d.deal_type) WHEN 'sale' THEN 'sold' ELSE 'rented' END
-FROM   deal d
+FROM   real_estate.deal d
 WHERE  d.property_id   = p.property_id
   AND  LOWER(p.status) = 'available';
 
@@ -561,7 +561,7 @@ BEGIN
            a.attidentity,
            a.attgenerated
     INTO   v_data_type, v_identity, v_generated
-    FROM   pg_attribute a
+    FROM   pg_catalog.pg_attribute a
     WHERE  a.attrelid = 'real_estate.property'::regclass
       AND  a.attname  = v_column_name
       AND  a.attnum   > 0
@@ -631,8 +631,8 @@ BEGIN
     -- Property by its natural key (address + city).
     SELECT p.property_id, p.status
     INTO   v_property_id, v_property_status
-    FROM   property p
-    JOIN   city c ON c.city_id = p.city_id
+    FROM   real_estate.property p
+    JOIN   real_estate.city c ON c.city_id = p.city_id
     WHERE  LOWER(p.street_address) = LOWER(p_street_address)
       AND  LOWER(c.city_name)      = LOWER(p_city_name);
 
@@ -647,7 +647,7 @@ BEGIN
     -- Client by e-mail.
     SELECT client_id
     INTO   v_client_id
-    FROM   client
+    FROM   real_estate.client
     WHERE  LOWER(email) = LOWER(p_client_email);
 
     IF v_client_id IS NULL THEN
@@ -657,7 +657,7 @@ BEGIN
     -- Active agent by e-mail, together with the current commission rate.
     SELECT agent_id, commission_rate
     INTO   v_agent_id, v_agent_rate
-    FROM   agent
+    FROM   real_estate.agent
     WHERE  LOWER(email) = LOWER(p_agent_email)
       AND  is_active;
 
@@ -666,7 +666,7 @@ BEGIN
     END IF;
 
     -- deal_type, amount and date are validated by the CHECK constraints of the table.
-    INSERT INTO deal (property_id, client_id, agent_id, deal_type, deal_date, deal_amount, commission_rate)
+    INSERT INTO real_estate.deal (property_id, client_id, agent_id, deal_type, deal_date, deal_amount, commission_rate)
     VALUES (v_property_id, v_client_id, v_agent_id, LOWER(p_deal_type),
             COALESCE(p_deal_date, CURRENT_DATE), p_deal_amount, v_agent_rate)
     ON CONFLICT ON CONSTRAINT uq_deal_property_client_type DO NOTHING
@@ -679,7 +679,7 @@ BEGIN
         RETURN v_message;
     END IF;
 
-    UPDATE property
+    UPDATE real_estate.property
     SET    status = CASE LOWER(p_deal_type) WHEN 'sale' THEN 'sold' ELSE 'rented' END
     WHERE  property_id = v_property_id;
 
@@ -693,14 +693,6 @@ $$;
 
 COMMENT ON FUNCTION real_estate.add_deal(TEXT, TEXT, TEXT, TEXT, TEXT, NUMERIC, DATE)
     IS 'Adds a sale or rent deal using natural keys (address + city, client e-mail, agent e-mail)';
-
-/* Usage examples:
-   SELECT real_estate.update_property_column(1, 'listing_price', '41500000');
-   SELECT real_estate.update_property_column(1, 'status', 'reserved');
-   SELECT real_estate.add_deal('Satpayev St 3, plot 12', 'Atyrau',
-                               'saule.abenova@mail.kz', 'b.akhmetov@homekey.kz',
-                               'sale', 14500000);
-*/
 
 
 /*
@@ -745,13 +737,24 @@ COMMENT ON VIEW real_estate.v_last_quarter_deal_analytics
      tables and the view;
    - every session of the role is read-only by default;
    - PUBLIC loses the default rights to create objects and run the functions.
- */
+
+   PASSWORD: the role is created WITHOUT a password, so no secret is stored
+   in this file or in Git. A role without a password cannot log in with
+   password authentication, so the account stays closed until the DBA sets
+   the password separately, for example in psql:
+
+       \password manager_readonly
+
+   (\password sends only the hashed value to the server and does not save it
+   in the shell history or in the server log). In pgAdmin or DBeaver the
+   password can be set in the role properties dialog.
+   A rerun does not touch an existing role, so a password set later is kept.
+*/
 DO $$
 BEGIN
-    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'manager_readonly') THEN
+    IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'manager_readonly') THEN
         CREATE ROLE manager_readonly
             LOGIN
-            PASSWORD 'Change_Me_On_First_Login_2026'
             NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOINHERIT
             CONNECTION LIMIT 5;
     END IF;
@@ -780,6 +783,89 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA real_estate GRANT SELECT ON TABLES TO manager
 
 
 /*
+   8. FUNCTION CALLS (TESTS)
+   Both functions are called here, so the result is visible in the script.
+   - The property is always found by its natural key (address + city), never
+     by a hardcoded id.
+   - The calls are RERUNNABLE:
+       8.1 sets a fixed value, so a second run writes the same value again;
+       8.2 runs add_deal only while the property is still 'available'. After
+           the first run the plot is 'sold', so a rerun skips the call with a
+           NOTICE instead of failing with "not available".
+       8.3 shows that the function rejects wrong input: each bad call is
+           caught by an EXCEPTION handler and printed as a NOTICE, so the
+           script does not stop.
+*/
+
+-- 8.1 update_property_column: lower the listing price of the land plot in
+-- Atyrau before it is sold. The id is looked up by address and city.
+SELECT real_estate.update_property_column(
+           (SELECT p.property_id
+            FROM   real_estate.property p
+            JOIN   real_estate.city     c ON c.city_id = p.city_id
+            WHERE  LOWER(p.street_address) = LOWER('Satpayev St 3, plot 12')
+              AND  LOWER(c.city_name)      = LOWER('Atyrau')),
+           'listing_price',
+           '14800000') AS update_result;
+
+-- 8.2 add_deal: sell the same plot, guarded by its status.
+DO $$
+DECLARE
+    v_street_address CONSTANT TEXT := 'Satpayev St 3, plot 12';
+    v_city_name      CONSTANT TEXT := 'Atyrau';
+BEGIN
+    IF EXISTS (SELECT 1
+               FROM   real_estate.property p
+               JOIN   real_estate.city     c ON c.city_id = p.city_id
+               WHERE  LOWER(p.street_address) = LOWER(v_street_address)
+                 AND  LOWER(c.city_name)      = LOWER(v_city_name)
+                 AND  LOWER(p.status)         = 'available') THEN
+        PERFORM real_estate.add_deal(v_street_address, v_city_name,
+                                     'saule.abenova@mail.kz', 'b.akhmetov@homekey.kz',
+                                     'sale', 14500000);
+    ELSE
+        RAISE NOTICE 'Property "%" (%) is no longer available - add_deal skipped',
+                     v_street_address, v_city_name;
+    END IF;
+END;
+$$;
+
+-- 8.3 negative tests: each call must fail; the error is shown as a NOTICE.
+DO $$
+DECLARE
+    v_plot_id BIGINT;
+BEGIN
+    SELECT p.property_id
+    INTO   v_plot_id
+    FROM   real_estate.property p
+    JOIN   real_estate.city     c ON c.city_id = p.city_id
+    WHERE  LOWER(p.street_address) = LOWER('Satpayev St 3, plot 12')
+      AND  LOWER(c.city_name)      = LOWER('Atyrau');
+
+    BEGIN   -- a generated column cannot be updated
+        PERFORM real_estate.update_property_column(v_plot_id, 'price_per_sqm', '1');
+    EXCEPTION WHEN OTHERS THEN
+        RAISE NOTICE 'Expected error: %', SQLERRM;
+    END;
+
+    BEGIN   -- an unknown column is rejected
+        PERFORM real_estate.update_property_column(v_plot_id, 'no_such_column', '1');
+    EXCEPTION WHEN OTHERS THEN
+        RAISE NOTICE 'Expected error: %', SQLERRM;
+    END;
+
+    BEGIN   -- a sold property cannot be sold again
+        PERFORM real_estate.add_deal('Satpayev St 3, plot 12', 'Atyrau',
+                                     'kamila.ospanova@mail.kz', 'b.akhmetov@homekey.kz',
+                                     'sale', 14000000);
+    EXCEPTION WHEN OTHERS THEN
+        RAISE NOTICE 'Expected error: %', SQLERRM;
+    END;
+END;
+$$;
+
+
+/*
    QUICK CHECKS (read only, safe to rerun)
 */
 SELECT 'city' AS table_name, COUNT(*) AS row_count FROM real_estate.city
@@ -792,3 +878,4 @@ UNION ALL SELECT 'property_feature', COUNT(*) FROM real_estate.property_feature
 UNION ALL SELECT 'viewing',          COUNT(*) FROM real_estate.viewing
 UNION ALL SELECT 'deal',             COUNT(*) FROM real_estate.deal;
 
+SELECT * FROM real_estate.v_last_quarter_deal_analytics;
