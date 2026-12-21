@@ -1,0 +1,514 @@
+SQL_DCL_HW - Task 1
+Aiym Abay
+
+In this task I checked what security is already set up in my dvdrental database.
+I ran all queries in DBeaver as postgres before running the Tasks 2-3 script, so none of
+the roles, grants or RLS policies from this homework exist yet. I only read system catalogs
+(pg_roles, pg_database, pg_class, pg_policies, pg_settings, pg_hba_file_rules etc.), nothing
+was changed (except one test role in part 5, which I dropped after the test).
+
+this is not a fresh copy of dvdrental. Earlier homework already changed some data and
+objects in it (for example, customer 1 was renamed and the function rewards_report() was
+rewritten). So the results below show my database as it was before Tasks 2-3, not the
+original sample database. These earlier changes do not affect roles or privileges.
+
+PostgreSQL version:
+SELECT version();
+
+ version
+-------------------------------------------------------------------------------------------------------
+ PostgreSQL 17.0 on x86_64-apple-darwin23.6.0, compiled by Apple clang version 16.0.0 (clang-1600.0.26.3), 64-bit
+
+
+1. Roles
+First I wanted to see which roles exist and what they are allowed to do.
+I joined pg_roles with pg_authid to also see how the password is stored.
+
+SELECT  r.rolname,
+        r.rolsuper,
+        r.rolinherit,
+        r.rolcreaterole,
+        r.rolcreatedb,
+        r.rolcanlogin,
+        r.rolreplication,
+        r.rolbypassrls,
+        r.rolconnlimit,
+        r.rolvaliduntil,
+        CASE
+            WHEN a.rolpassword IS NULL                  THEN 'no password'
+            WHEN a.rolpassword LIKE 'SCRAM-SHA-256%'    THEN 'scram-sha-256'
+            WHEN a.rolpassword LIKE 'md5%'              THEN 'md5'
+            ELSE 'other'
+        END AS password_type
+FROM    pg_catalog.pg_roles r
+INNER JOIN pg_catalog.pg_authid a ON r.oid = a.oid
+WHERE   r.rolname NOT LIKE 'pg\_%'
+ORDER BY r.rolname;
+
+Output:
+ rolname  | rolsuper | rolinherit | rolcreaterole | rolcreatedb | rolcanlogin | rolreplication | rolbypassrls | rolconnlimit | rolvaliduntil | password_type
+----------+----------+------------+---------------+-------------+-------------+----------------+--------------+--------------+---------------+---------------
+ postgres | true     | true       | true          | true        | true        | true           | true         |           -1 | NULL          | scram-sha-256
+(1 row)
+
+Then I checked if there are any groups:
+
+SELECT  grp.rolname     AS group_name,
+        mbr.rolname     AS member_name
+FROM    pg_catalog.pg_auth_members am
+INNER JOIN pg_catalog.pg_roles grp ON am.roleid = grp.oid
+INNER JOIN pg_catalog.pg_roles mbr ON am.member = mbr.oid
+WHERE   mbr.rolname NOT LIKE 'pg\_%'
+ORDER BY grp.rolname;
+
+Output:
+ group_name | member_name
+------------+-------------
+(0 rows)
+
+What I found:
+The only login role is postgres, and it is a superuser with all attributes (create roles,
+create databases, replication, bypass RLS). Its password is stored as a SCRAM-SHA-256 hash,
+which is good. But rolconnlimit is -1 (no limit on connections) and rolvaliduntil is NULL,
+so the password never expires. There are no other users and no groups. So anyone who works
+with this database has to use postgres, and there is no separation between admin,
+application and normal users.
+
+
+2. Database and schema privileges
+SELECT  d.datname,
+        pg_catalog.pg_get_userbyid(d.datdba)    AS owner,
+        d.datconnlimit,
+        d.datallowconn,
+        d.datacl
+FROM    pg_catalog.pg_database d
+WHERE   d.datname = current_database();
+
+Output:
+  datname  |  owner   | datconnlimit | datallowconn | datacl
+-----------+----------+--------------+--------------+--------
+ dvdrental | postgres |           -1 | true         | NULL
+(1 row)
+
+datacl is NULL, which means the default privileges are used. As far as I know, by default
+PUBLIC (this means every role) gets CONNECT and TEMP on a new database, so I checked it
+directly:
+
+SELECT  has_database_privilege('public', current_database(), 'CONNECT')    AS public_connect,
+        has_database_privilege('public', current_database(), 'TEMP')       AS public_temp,
+        has_database_privilege('public', current_database(), 'CREATE')     AS public_create;
+
+Output:
+ public_connect | public_temp | public_create
+----------------+-------------+---------------
+ true           | true        | false
+(1 row)
+
+SELECT  n.nspname,
+        pg_catalog.pg_get_userbyid(n.nspowner)  AS owner,
+        n.nspacl
+FROM    pg_catalog.pg_namespace n
+WHERE   n.nspname = 'public';
+
+Output:
+ nspname |       owner       |                            nspacl
+---------+-------------------+---------------------------------------------------------------
+ public  | pg_database_owner | {pg_database_owner=UC/pg_database_owner,=U/pg_database_owner}
+(1 row)
+
+What I found:
+- datconnlimit = -1, so there is no connection limit for this database.
+- Any role on the server can connect to dvdrental and create temp tables, even if nobody
+  gave it access on purpose.
+- In schema public, PUBLIC has only USAGE ("=U"), not CREATE. This is good. Since
+  PostgreSQL 15 normal users can't create objects in public anymore by default.
+  Because every role already has USAGE on public, new roles in Tasks 2-3 don't need
+  an extra GRANT USAGE ON SCHEMA public.
+
+
+3. Table-level privileges
+First I checked who owns the tables, views and sequences, and if any of them has its own
+grants (relacl not NULL):
+
+SELECT  pg_catalog.pg_get_userbyid(c.relowner)  AS owner,
+        c.relkind,
+        COUNT(*)                                AS object_count,
+        COUNT(c.relacl)                         AS objects_with_explicit_acl
+FROM    pg_catalog.pg_class c
+INNER JOIN pg_catalog.pg_namespace n ON c.relnamespace = n.oid
+WHERE   n.nspname = 'public' AND
+        c.relkind IN ('r', 'p', 'v', 'm', 'S')
+GROUP BY pg_catalog.pg_get_userbyid(c.relowner), c.relkind
+ORDER BY c.relkind;
+
+Output (r = table, p = partitioned table, v = view, S = sequence):
+  owner   | relkind | object_count | objects_with_explicit_acl
+----------+---------+--------------+---------------------------
+ postgres | S       |           14 |                         0
+ postgres | p       |            1 |                         0
+ postgres | r       |           20 |                         0
+ postgres | v       |            7 |                         0
+(4 rows)
+
+Then which privileges exist on the tables and who has them:
+
+SELECT  g.grantee,
+        g.privilege_type,
+        COUNT(*)    AS table_count
+FROM    information_schema.role_table_grants g
+WHERE   g.table_schema = 'public'
+GROUP BY g.grantee, g.privilege_type
+ORDER BY g.grantee, g.privilege_type;
+
+Output:
+ grantee  | privilege_type | table_count
+----------+----------------+-------------
+ postgres | DELETE         |          28
+ postgres | INSERT         |          28
+ postgres | REFERENCES     |          28
+ postgres | SELECT         |          28
+ postgres | TRIGGER        |          28
+ postgres | TRUNCATE       |          28
+ postgres | UPDATE         |          28
+(7 rows)
+(28 = 21 tables, including payment and its partitions, + 7 views)
+
+And if anybody except the owner has table or column privileges, and if there are default
+privileges for new objects:
+
+SELECT  g.grantee,
+        g.table_name,
+        g.privilege_type
+FROM    information_schema.role_table_grants g
+WHERE   g.table_schema = 'public' AND
+        g.grantee <> 'postgres'
+ORDER BY g.grantee, g.table_name;
+
+Output:
+ grantee | table_name | privilege_type
+---------+------------+----------------
+(0 rows)
+
+SELECT  COUNT(*)    AS column_grants_to_non_owner
+FROM    information_schema.column_privileges cp
+WHERE   cp.table_schema = 'public' AND
+        cp.grantee <> 'postgres';
+
+Output:
+ column_grants_to_non_owner
+----------------------------
+                          0
+(1 row)
+
+SELECT  pg_catalog.pg_get_userbyid(da.defaclrole)   AS role_name,
+        da.defaclobjtype,
+        da.defaclacl
+FROM    pg_catalog.pg_default_acl da;
+
+Output:
+ role_name | defaclobjtype | defaclacl
+-----------+---------------+-----------
+(0 rows)
+
+What I found:
+All objects belong to postgres and nobody else has any privileges on them (no table grants,
+no column grants, no default privileges). On one side this is safe, because a new user can't
+read anything. On the other side there is no access model at all: the only way to work with
+the data is to be the owner. In a real company this usually ends with everyone sharing the
+postgres password.
+
+
+4. Row-level security
+I also checked the RLS flags on the tables with personal and payment data:
+
+SELECT  c.relname,
+        c.relkind,
+        c.relrowsecurity,
+        c.relforcerowsecurity
+FROM    pg_catalog.pg_class c
+INNER JOIN pg_catalog.pg_namespace n ON c.relnamespace = n.oid
+WHERE   n.nspname = 'public' AND
+        c.relkind IN ('r', 'p') AND
+        c.relname IN ('customer', 'rental', 'payment', 'staff', 'address')
+ORDER BY c.relname;
+
+Output:
+ relname  | relkind | relrowsecurity | relforcerowsecurity
+----------+---------+----------------+---------------------
+ address  | r       | false          | false
+ customer | r       | false          | false
+ payment  | p       | false          | false
+ rental   | r       | false          | false
+ staff    | r       | false          | false
+(5 rows)
+
+And for the whole schema, plus the list of policies:
+
+SELECT  COUNT(*) FILTER (WHERE c.relrowsecurity)    AS tables_with_rls,
+        COUNT(*)                                    AS table_count
+FROM    pg_catalog.pg_class c
+INNER JOIN pg_catalog.pg_namespace n ON c.relnamespace = n.oid
+WHERE   n.nspname = 'public' AND
+        c.relkind IN ('r', 'p');
+
+Output:
+ tables_with_rls | table_count
+-----------------+-------------
+               0 |          21
+(1 row)
+
+SELECT  pol.tablename,
+        pol.policyname,
+        pol.roles,
+        pol.cmd,
+        pol.qual
+FROM    pg_catalog.pg_policies pol
+WHERE   pol.schemaname = 'public';
+
+Output:
+ tablename | policyname | roles | cmd | qual
+-----------+------------+-------+-----+------
+(0 rows)
+
+What I found:
+RLS is not turned on for any of the 21 tables and there are no policies. The setting
+row_security = on (see part 6) doesn't change this, it only means RLS will work if a table
+has it enabled. So if someone gets SELECT on rental or payment, they will see the rows of
+all customers, not only their own. I fix this in Task 3.
+
+
+5. Functions
+I also looked at functions, because a SECURITY DEFINER function runs with the rights of its
+owner and can be used to read tables that the user can't read.
+
+SELECT  COUNT(*)                                    AS function_count,
+        COUNT(*) FILTER (WHERE p.proacl IS NULL)    AS default_acl_public_execute,
+        COUNT(*) FILTER (WHERE p.prosecdef)         AS security_definer_count
+FROM    pg_catalog.pg_proc p
+INNER JOIN pg_catalog.pg_namespace n ON p.pronamespace = n.oid
+WHERE   n.nspname = 'public';
+
+Output:
+ function_count | default_acl_public_execute | security_definer_count
+----------------+----------------------------+------------------------
+             10 |                         10 |                      0
+(1 row)
+
+All 10 functions have the default ACL, so PUBLIC can execute them, but none of them is
+SECURITY DEFINER. To be sure that a function can't be used to get around table privileges,
+I created a test role with no privileges and called rewards_report() (it returns customer
+rows). Note: rewards_report() in my database is my own version from an earlier homework,
+so the SQL text in the error below is from my version, not from the original sample database.
+
+CREATE ROLE audit_probe WITH LOGIN PASSWORD 'probe';
+SET ROLE audit_probe;
+
+SELECT  c.customer_id
+FROM    public.customer c
+LIMIT 1;
+
+SQL Error [42501]: ERROR: permission denied for table customer
+
+SELECT  rr.customer_id,
+        rr.first_name,
+        rr.last_name,
+        rr.email
+FROM    public.rewards_report(1, 1.00) rr
+ORDER BY rr.customer_id
+LIMIT 3;
+
+SQL Error [42501]: ERROR: permission denied for table payment
+  Where: SQL statement "SELECT  MAX(pay.payment_date)::DATE
+                        FROM    public.payment pay"
+PL/pgSQL function rewards_report(integer,numeric) line 17 at SQL statement
+
+RESET ROLE;
+DROP ROLE audit_probe;
+
+What I found:
+The function runs with the rights of the user who calls it (SECURITY INVOKER), so it fails
+on the payment table the same way as a direct SELECT. This means functions are not a way
+around table privileges here, which is good. A small risk stays: new functions are executable
+by PUBLIC by default, so if someone later creates a SECURITY DEFINER function, everybody
+will be able to run it.
+
+
+6. Connection and authentication settings
+SELECT  s.name,
+        s.setting
+FROM    pg_catalog.pg_settings s
+WHERE   s.name IN ('listen_addresses', 'port', 'max_connections', 'superuser_reserved_connections',
+                   'password_encryption', 'ssl', 'authentication_timeout', 'log_connections',
+                   'log_disconnections', 'row_security', 'log_statement')
+ORDER BY s.name;
+
+Output:
+              name              |    setting
+--------------------------------+---------------
+ authentication_timeout         | 60
+ listen_addresses               | *
+ log_connections                | off
+ log_disconnections             | off
+ log_statement                  | none
+ max_connections                | 100
+ password_encryption            | scram-sha-256
+ port                           | 5432
+ row_security                   | on
+ ssl                            | off
+ superuser_reserved_connections | 3
+(11 rows)
+
+The authentication rules come from the pg_hba.conf file, but they can be read with SQL:
+
+SELECT  h.line_number,
+        h.type,
+        h.database,
+        h.user_name,
+        h.address,
+        h.netmask,
+        h.auth_method
+FROM    pg_catalog.pg_hba_file_rules h
+ORDER BY h.line_number;
+
+Output:
+ line_number | type  |   database    | user_name |  address  |                 netmask                 |  auth_method
+-------------+-------+---------------+-----------+-----------+-----------------------------------------+---------------
+         113 | local | {all}         | {all}     | NULL      | NULL                                    | scram-sha-256
+         115 | host  | {all}         | {all}     | 127.0.0.1 | 255.255.255.255                         | scram-sha-256
+         117 | host  | {all}         | {all}     | ::1       | ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff | scram-sha-256
+         120 | local | {replication} | {all}     | NULL      | NULL                                    | scram-sha-256
+         121 | host  | {replication} | {all}     | 127.0.0.1 | 255.255.255.255                         | scram-sha-256
+         122 | host  | {replication} | {all}     | ::1       | ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff | scram-sha-256
+(6 rows)
+
+What I found:
+Good things:
+- password_encryption = scram-sha-256, so passwords are stored as SCRAM hashes and not md5.
+- Every rule uses scram-sha-256, the recommended password method. There are no "trust"
+  rules, so nobody can log in without a password.
+- The host rules allow only 127.0.0.1 and ::1, so only this computer can log in.
+- 3 connections are reserved for superusers, so the admin can still connect if all
+  other slots are taken.
+
+Weak points:
+- listen_addresses = '*': the server listens on all network interfaces, not only on
+  localhost. Right now remote users are still rejected because pg_hba.conf has only
+  localhost rules, so pg_hba.conf is the only thing that protects the server from the network.
+- ssl = off: connections are not encrypted. If somebody adds a rule for remote access later,
+  all data (customer names, e-mails, payments) will go over the network as plain text.
+- The rules use "all" for database and user, so pg_hba.conf doesn't limit who can connect
+  to dvdrental.
+- log_connections and log_disconnections are off, and log_statement = none, so there is no
+  log of who connected or what they changed.
+- No connection limit for the database or for the roles.
+
+
+7. Passwords inside the staff table
+The staff table has a password column, so I checked what is stored there (only the first
+characters):
+
+SELECT  s.staff_id,
+        s.username,
+        LEFT(s.password, 12)    AS password_prefix,
+        LENGTH(s.password)      AS password_length
+FROM    public.staff s
+ORDER BY s.staff_id;
+
+Output:
+ staff_id | username | password_prefix | password_length
+----------+----------+-----------------+-----------------
+        1 | Mike     | 8cb2237d0679    |              40
+        2 | Jon      | 8cb2237d0679    |              40
+        3 | Peter    | 8cb2237d0679    |              40
+        4 | HannaR   | 8cb2237d0679    |              40
+        5 | HannaC   | 8cb2237d0679    |              40
+(5 rows)
+
+All 5 hashes look the same, so I counted the different values and compared them with the
+SHA-1 hash of "12345" (8cb2237d0679ca88db6464eac60da96345513964 - this is a well-known hash,
+it can be found online or calculated in any SHA-1 tool):
+
+SELECT  COUNT(*)                                                                            AS staff_count,
+        COUNT(DISTINCT s.password)                                                          AS distinct_password_count,
+        COUNT(*) FILTER (WHERE s.password = '8cb2237d0679ca88db6464eac60da96345513964')     AS password_12345_count
+FROM    public.staff s;
+
+Output:
+ staff_count | distinct_password_count | password_12345_count
+-------------+-------------------------+----------------------
+           5 |                       1 |                    5
+(1 row)
+
+What I found:
+The passwords are SHA-1 hashes without salt, and all 5 employees have the same password,
+"12345". SHA-1 without salt can be cracked instantly, and in this case the hash is so common
+that a simple Google search shows the password. Also, anyone who gets SELECT on staff will
+see this column, because there are no column-level restrictions.
+
+
+8. Conclusion: is it sufficient or risky?
+I think the current setup is OK for a local learning database, but it is risky for a real
+system.
+
+What is already good: passwords use scram-sha-256, no trust rules, only localhost can log in,
+PUBLIC can't read or change tables, PUBLIC can't create objects in schema public, and the
+functions don't bypass table privileges.
+
+What is risky:
+- only one superuser account, no roles for different people or applications;
+- no row-level security on rental and payment;
+- the server listens on all network interfaces and SSL is off;
+- PUBLIC can connect and create temp tables;
+- no logging and no connection limits;
+- all staff accounts have the same weak password "12345", stored as unsalted SHA-1.
+
+Most of the protection now comes from two things: there is only one user, and pg_hba.conf
+allows only localhost. If one of them changes, these problems will show up.
+
+
+9. Vulnerabilities and how to fix them
+Vulnerability 1 (staff passwords): all 5 staff members have the password "12345", stored as
+unsalted SHA-1. Anyone who can read the staff table can get the password in seconds and log
+in to the rental application as any employee.
+Fix:
+    -- store passwords with a slow salted hash (bcrypt) from the pgcrypto extension
+    CREATE EXTENSION IF NOT EXISTS pgcrypto;
+    UPDATE public.staff
+    SET     password = crypt('<new strong password>', gen_salt('bf'))
+    WHERE   staff_id = <id>;    -- every employee sets their own new password
+    -- and hide the column from everyone except the login service
+    GRANT SELECT (staff_id, first_name, last_name, email, store_id, active, username)
+        ON public.staff TO rental;
+
+Vulnerability 2 (network): listen_addresses = '*' and ssl = off. The server is reachable
+from the network and only pg_hba.conf stops remote logins. Any mistake in pg_hba.conf (for
+example a "host all all 0.0.0.0/0" line) would open the database to the network without
+encryption.
+Fix:
+    ALTER SYSTEM SET listen_addresses = 'localhost';    -- needs a server restart
+    -- if remote access is really needed: turn on SSL (needs a server certificate)
+    ALTER SYSTEM SET ssl = on;
+    -- and use "hostssl" lines with exact databases and roles in pg_hba.conf:
+    --   hostssl  dvdrental  +rental  192.168.1.0/24  scram-sha-256
+
+Other improvements:
+1) Remove default CONNECT and TEMP from PUBLIC and give CONNECT only to the roles that need it:
+    REVOKE CONNECT, TEMPORARY ON DATABASE dvdrental FROM PUBLIC;
+    GRANT  CONNECT ON DATABASE dvdrental TO rental, client;
+
+2) Use roles instead of one superuser. Create group roles with privileges and login users
+   as members, and use postgres only for administration (done in Task 2).
+
+3) Turn on row-level security for rental and payment so a customer sees only his own rows
+   (done in Task 3).
+
+4) Add limits and logging:
+    ALTER DATABASE dvdrental CONNECTION LIMIT 50;
+    ALTER SYSTEM SET log_connections = on;
+    ALTER SYSTEM SET log_disconnections = on;
+    ALTER SYSTEM SET log_statement = 'ddl';
+    SELECT pg_reload_conf();
+
+5) Don't let PUBLIC execute new functions by default, in case a SECURITY DEFINER function is
+   added later:
+    ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
