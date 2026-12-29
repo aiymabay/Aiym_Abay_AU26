@@ -10,6 +10,8 @@
 	It is removed in the final SELECT.
 	Column aliases are written without double quotes (coding standards),
 	so "% BY CHANNELS" is named pct_by_channels, and so on.
+	Percentages are kept unrounded in the CTEs and rounded only in the final
+	SELECT, so pct_diff is calculated from the exact values.
 */
 WITH channel_sales AS (
 	-- total sales per region / year / channel
@@ -35,15 +37,15 @@ WITH channel_sales AS (
 				ch.channel_desc
 ),
 channel_pct AS (
-	-- share of each channel in the region total of the same year
+	-- share of each channel in the region total of the same year (not rounded here)
 	SELECT	cs.country_region_id,
 			cs.country_region,
 			cs.calendar_year,
 			cs.channel_id,
 			cs.channel_desc,
 			cs.amount_sold_sum,
-			ROUND(100 * cs.amount_sold_sum /
-				SUM(cs.amount_sold_sum) OVER (PARTITION BY cs.country_region_id, cs.calendar_year), 2)	AS pct_by_channels
+			100 * cs.amount_sold_sum /
+				SUM(cs.amount_sold_sum) OVER (PARTITION BY cs.country_region_id, cs.calendar_year)	AS pct_by_channels
 	FROM	channel_sales cs
 ),
 channel_pct_prev AS (
@@ -61,9 +63,9 @@ SELECT	cpp.country_region,
 		cpp.calendar_year,
 		cpp.channel_desc,
 		TO_CHAR(ROUND(cpp.amount_sold_sum), 'FM999,999,999,990') || ' $'						AS amount_sold,
-		TO_CHAR(cpp.pct_by_channels, 'FM990.00') || ' %'										AS pct_by_channels,
-		TO_CHAR(cpp.pct_previous_period, 'FM990.00') || ' %'									AS pct_previous_period,
-		TO_CHAR(cpp.pct_by_channels - cpp.pct_previous_period, 'FM990.00') || ' %'			AS pct_diff
+		TO_CHAR(ROUND(cpp.pct_by_channels, 2), 'FM990.00') || '%'								AS pct_by_channels,
+		TO_CHAR(ROUND(cpp.pct_previous_period, 2), 'FM990.00') || '%'							AS pct_previous_period,
+		TO_CHAR(ROUND(cpp.pct_by_channels - cpp.pct_previous_period, 2), 'FM990.00') || '%'	AS pct_diff
 FROM	channel_pct_prev cpp
 WHERE	cpp.calendar_year BETWEEN 1999 AND 2001
 ORDER BY	cpp.country_region,
@@ -204,7 +206,8 @@ ORDER BY	ds.time_id;
 
 /*
 	3.3 GROUPS
-	Individual sales of one product (prod_id = 13) in December 2001.
+	Individual sales of one product (5MP Telephoto Digital Camera)
+	in December 2001. The product is filtered by name, not by a hardcoded id.
 	For every sale: total sold on the current sale date and on the two
 	previous dates on which this product was actually sold.
 
@@ -218,14 +221,15 @@ ORDER BY	ds.time_id;
 	"2 PRECEDING" means "the two previous sale dates", and all rows of the
 	same date always get the same value.
 */
-SELECT	s.prod_id,
+SELECT	p.prod_name,
 		s.time_id,
 		s.cust_id,
 		s.amount_sold,
 		SUM(s.amount_sold) OVER (ORDER BY s.time_id
 								 GROUPS BETWEEN 2 PRECEDING AND CURRENT ROW)	AS last_3_sale_dates_sum
-FROM	sh.sales s
-WHERE	s.prod_id = 13 AND
+FROM		sh.sales	s
+INNER JOIN	sh.products	p	ON s.prod_id = p.prod_id
+WHERE	UPPER(p.prod_name) = UPPER('5MP Telephoto Digital Camera') AND
 		s.time_id BETWEEN DATE '2001-12-01' AND DATE '2001-12-31'
 ORDER BY	s.time_id,
 			s.cust_id;
